@@ -41,6 +41,8 @@ CANCEL = {"cancel", "stop", "never mind", "nevermind", "forget it", "quit"}
 
 class AgentState(TypedDict, total=False):
     message: str                 # latest user message
+    original_message: str
+    normalized_message: str
     intent: str
     flow: str | None             # "create" or "status": decides what follows ensure_email
     escalate: bool               # RAG could not answer
@@ -93,9 +95,17 @@ def _ticket_summary(draft: dict, email: str) -> str:
 
 
 # ---------------------------------------------------------------- nodes
+
 def classify(state: AgentState):
-    intent = llm.classify_intent(state["message"])
-    return {  # reset all per-turn fields; email persists
+    original = state["message"]
+
+    normalized = llm.correct_query(original)
+
+    intent = llm.classify_intent(normalized)
+
+    return {
+        "original_message": original,
+        "normalized_message": normalized,
         "intent": intent,
         "flow": "status" if intent == "ticket_status" else None,
         "escalate": False,
@@ -109,16 +119,36 @@ def classify(state: AgentState):
     }
 
 
+
+
 def rag_answer(state: AgentState):
-    question = state["message"]
+    question = (
+        state.get("normalized_message")
+        or state["message"]
+    )
+
+    original_question = state.get("original_message") or state["message"]
+
     try:
         result = rag.answer(question)
+
     except Exception:
         log.exception("RAG failed")
-        return {"reply": "I'm having trouble reaching my knowledge base right now. Please try again in a few minutes."}
+        return {
+            "reply": "I'm having trouble reaching my knowledge base right now. Please try again in a few minutes."
+        }
+
     if result["escalate"]:
-        return {"escalate": True, "last_question": question}
-    return {"reply": result["answer"], "cached": result["cached"]}
+        return {
+            "escalate": True,
+            "last_question": original_question
+        }
+
+    return {
+        "reply": result["answer"],
+        "cached": result["cached"]
+    }
+
 
 
 def offer_ticket(state: AgentState):

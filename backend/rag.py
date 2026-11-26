@@ -108,11 +108,17 @@ def _get_collection():
     return _collection
 
 
-def reset_indexes() -> None:
-    """Forget cached handles (used when the KB was re-ingested while the server was running)."""
-    global _collection, _bm25
-    _collection, _bm25 = None, None
 
+def reset_indexes() -> None:
+    """Reset Chroma collection handles and retrieval indexes."""
+    global _collection, _bm25, _cache_col
+
+    _collection = None
+    _bm25 = None
+    _cache_col = None
+
+    log.info("RAG indexes and cache handles reset")
+  
 
 def _tokenize(text: str) -> list[str]:
     """Lower-case words and numbers, minus stopwords, with a light plural stemmer (leaves -> leave)."""
@@ -354,23 +360,49 @@ def _cache_lookup(query: str, top_id: str):
     return None, "miss"
 
 
-def _cache_store(query: str, top_id: str, answer_text: str | None, escalate: bool) -> bool:
+
+
+def _cache_store(
+    query: str,
+    top_id: str,
+    answer_text: str | None,
+    escalate: bool
+) -> bool:
+
     if not CACHE_ENABLED:
+        return False
+
+    # Only successful, non-empty answers can be cached.
+    if escalate or not answer_text or not answer_text.strip():
+        log.info(
+            "Skipping cache storage: unsuccessful response for query %r",
+            query
+        )
         return False
 
     def store(col):
         col.upsert(
-            ids=[hashlib.sha1(_norm(query).encode()).hexdigest()],
+            ids=[
+                hashlib.sha1(_norm(query).encode()).hexdigest()
+            ],
             documents=[_norm(query)],
-            metadatas=[{"answer": answer_text or "", "escalate": escalate, "top_id": top_id, "created": time.time()}],
+            metadatas=[{
+                "answer": answer_text.strip(),
+                "escalate": False,
+                "top_id": top_id,
+                "created": time.time()
+            }]
         )
 
     try:
         _with_cache(store)
+        log.info("Successful answer cached for query: %s", query)
         return True
+
     except Exception as e:
         log.warning("Cache store failed: %s", e)
         return False
+
 
 
 def clear_cache() -> None:
